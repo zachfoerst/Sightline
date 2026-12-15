@@ -97,6 +97,22 @@ public final class MetalVideoController: NSObject, ObservableObject, MTKViewDele
         let lumaHeight = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
         let chromaWidth = CVPixelBufferGetWidthOfPlane(pixelBuffer, 1)
         let chromaHeight = CVPixelBufferGetHeightOfPlane(pixelBuffer, 1)
+        guard lumaWidth > 0,
+              lumaHeight > 0,
+              view.drawableSize.width > 0,
+              view.drawableSize.height > 0 else {
+            commandBuffer.commit()
+            return
+        }
+
+        let videoAspect = Float(lumaWidth) / Float(lumaHeight)
+        let viewAspect = Float(view.drawableSize.width / view.drawableSize.height)
+        var scale = SIMD2<Float>(1, 1)
+        if videoAspect > viewAspect {
+            scale = SIMD2<Float>(1, viewAspect / videoAspect)
+        } else if videoAspect < viewAspect {
+            scale = SIMD2<Float>(videoAspect / viewAspect, 1)
+        }
 
         var lumaTextureRef: CVMetalTexture?
         var chromaTextureRef: CVMetalTexture?
@@ -133,6 +149,7 @@ public final class MetalVideoController: NSObject, ObservableObject, MTKViewDele
         }
 
         encoder.setRenderPipelineState(pipelineState)
+        encoder.setVertexBytes(&scale, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
         encoder.setFragmentTexture(lumaTexture, index: 0)
         encoder.setFragmentTexture(chromaTexture, index: 1)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
@@ -150,7 +167,7 @@ public final class MetalVideoController: NSObject, ObservableObject, MTKViewDele
         float2 uv;
     };
 
-    vertex VOut v_main(uint vertexID [[vertex_id]]) {
+    vertex VOut v_main(uint vertexID [[vertex_id]], constant float2 &scale [[buffer(0)]]) {
         float2 positions[6] = {
             float2(-1.0, -1.0), float2(1.0, -1.0), float2(-1.0, 1.0),
             float2(-1.0, 1.0), float2(1.0, -1.0), float2(1.0, 1.0)
@@ -160,7 +177,7 @@ public final class MetalVideoController: NSObject, ObservableObject, MTKViewDele
             float2(0.0, 0.0), float2(1.0, 1.0), float2(1.0, 0.0)
         };
         VOut out;
-        out.position = float4(positions[vertexID], 0.0, 1.0);
+        out.position = float4(positions[vertexID] * scale, 0.0, 1.0);
         out.uv = uvs[vertexID];
         return out;
     }

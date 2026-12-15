@@ -10,33 +10,51 @@ struct SessionView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var modifiers = KeyModifiers()
     @State private var showChrome = true
+    @State private var showInspector = false
     @State private var macPassword = ""
 
     var body: some View {
-        AdaptiveSessionLayout {
-            videoStage
-        } secondary: {
-            SessionInspector(model: model, mac: mac)
-        }
-        .background(Color.black.ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
-        .task {
-            await model.connect(to: mac)
-        }
-        .onDisappear {
-            model.disconnect()
-        }
+        videoStage
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black.ignoresSafeArea())
+            .toolbar(.hidden, for: .navigationBar)
+            .task {
+                await model.connect(to: mac)
+            }
+            .onDisappear {
+                model.disconnect()
+            }
+            .sheet(isPresented: $showInspector) {
+                NavigationStack {
+                    SessionInspector(model: model, mac: mac)
+                        .navigationTitle("Session")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") {
+                                    showInspector = false
+                                }
+                            }
+                        }
+                }
+                .preferredColorScheme(.dark)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
     }
 
     private var videoStage: some View {
         ZStack {
             Color.black
+                .ignoresSafeArea()
 
             if model.metalController.isAvailable {
                 MetalVideoView(controller: model.metalController)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea()
             } else {
                 VideoSurfaceView(controller: model.videoController)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea()
             }
 
@@ -46,6 +64,7 @@ struct SessionView: View {
             ) { event in
                 model.send(event)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .ignoresSafeArea()
 
             VStack(spacing: 0) {
@@ -222,6 +241,16 @@ struct SessionView: View {
             LatencyBars(latencyMilliseconds: latencyMilliseconds)
 
             Button {
+                showInspector = true
+            } label: {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(SightlineTheme.textPrimary)
+                    .frame(width: 36, height: 36)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+
+            Button {
                 showChrome = false
             } label: {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
@@ -284,10 +313,6 @@ private struct SessionInspector: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Session")
-                    .font(SightlineTheme.titleFont(22))
-                    .foregroundStyle(SightlineTheme.textPrimary)
-
                 SectionCard("Connection") {
                     HStack {
                         StatusPill(

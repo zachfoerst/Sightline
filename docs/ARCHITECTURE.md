@@ -109,7 +109,7 @@ Libraries: `SightlineCapture` (ScreenCaptureKit + HEVC + audio conversion), `Sig
 
 ## 7. Native feel
 
-- `AdaptiveSessionLayout`: compact (<640 pt), split (<1024 pt), continuous (≥1024 pt); fold/unfold reflows without recreating the session.
+- `AdaptiveSessionLayout`: compact (<640 pt), split (<1024 pt), continuous (≥1024 pt); the video canvas always fills the full screen in every orientation and the secondary inspector overlays or presents as a sheet instead of shrinking the video.
 - iPad multi-window: `WindowGroup("Session", id: "session", for: PairedMac.self)` + `UIApplicationSupportsMultipleScenes`; regular-width devices open one window per Mac.
 - ProMotion enabled via `CADisableMinimumFrameDurationOnPhone` + 120 fps MTKView.
 - Locked-Mac overlay supports Face ID unlock inline.

@@ -21,6 +21,7 @@ iOS debug app:
 - `--autoauth` bypasses the Face ID gate for automation.
 - `--autosession` opens `SessionView` after pairing (which auto-connects).
 - `--autoconnect` connects immediately after pairing instead of opening the session UI.
+- `--landscape` requests a landscape scene rotation after launch (layout/orientation verification).
 
 Example (iPhone Duo simulator):
 
