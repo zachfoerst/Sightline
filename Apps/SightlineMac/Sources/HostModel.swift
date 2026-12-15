@@ -125,6 +125,7 @@ final class HostModel {
     @ObservationIgnored private var inputEventCount = 0
     @ObservationIgnored private var captureFrameLogged = false
     @ObservationIgnored private var syntheticTask: Task<Void, Never>?
+    @ObservationIgnored private var lastPermissionRequestAt: Date?
 
     init() {
         let defaults = UserDefaults.standard
@@ -279,6 +280,31 @@ final class HostModel {
         log(
             "refresh screenRecording=\(screenRecordingGranted) accessibility=\(accessibilityGranted) displays=\(displays.count) listening=\(isAdvertisingLocal)"
         )
+        requestPermissionsIfNeeded()
+    }
+
+    private func requestPermissionsIfNeeded() {
+        guard !useSyntheticVideo, !isLocked else { return }
+        let screenGranted = CapturePermission.isScreenRecordingGranted
+        let accessGranted = InputPermission.isAccessibilityGranted
+        screenRecordingGranted = screenGranted
+        accessibilityGranted = accessGranted
+        guard !screenGranted || !accessGranted else { return }
+        if let last = lastPermissionRequestAt, Date().timeIntervalSince(last) < 10 {
+            return
+        }
+        lastPermissionRequestAt = Date()
+        if !screenGranted {
+            log("requesting screen recording permission")
+            _ = CapturePermission.requestScreenRecording()
+        }
+        if !accessGranted {
+            log("requesting accessibility permission")
+            _ = InputPermission.requestAccessibility()
+        }
+        screenRecordingGranted = CapturePermission.isScreenRecordingGranted
+        accessibilityGranted = InputPermission.isAccessibilityGranted
+        log("permission request result screenRecording=\(screenRecordingGranted) accessibility=\(accessibilityGranted)")
     }
 
     func refreshPermissions() {
@@ -1418,6 +1444,7 @@ final class HostModel {
             pendingUnlockNonce = nil
             pendingUnlockExpiry = nil
             broadcastHub.broadcastControl(.lockState(LockState(locked: false)))
+            requestPermissionsIfNeeded()
         }
     }
 
