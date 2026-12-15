@@ -48,8 +48,9 @@ public final class MacBrowser: @unchecked Sendable {
                 }
             }
             discovered.sort { $0.name < $1.name }
+            let snapshot = discovered
             self.queue.async {
-                self.continuation?.yield(discovered)
+                self.continuation?.yield(snapshot)
             }
         }
         browser.stateUpdateHandler = { _ in }

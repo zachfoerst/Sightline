@@ -9,7 +9,11 @@ struct RootView: View {
         NavigationStack {
             Group {
                 if model.isAuthenticated {
-                    MacListView(model: model)
+                    if model.autoOpenSession, let mac = model.selectedMac {
+                        SessionView(model: model, mac: mac)
+                    } else {
+                        MacListView(model: model)
+                    }
                 } else {
                     LockedView(model: model)
                 }

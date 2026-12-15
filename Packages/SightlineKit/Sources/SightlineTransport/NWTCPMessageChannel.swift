@@ -108,7 +108,9 @@ public final class NWTCPMessageChannel: MessageChannel, @unchecked Sendable {
             connection.send(content: frame, completion: .contentProcessed { error in
                 if let error {
                     continuation.resume(
-                        throwing: ChannelError.connectionFailed(error.localizedDescription)
+                        throwing: ChannelError.connectionFailed(
+                            Self.friendlyMessage(for: error)
+                        )
                     )
                 } else {
                     continuation.resume()
@@ -142,12 +144,21 @@ public final class NWTCPMessageChannel: MessageChannel, @unchecked Sendable {
                 continuation.resume()
             }
         case .failed(let error):
-            fail(with: error.localizedDescription)
+            fail(with: Self.friendlyMessage(for: error))
         case .cancelled:
             fail(with: "Connection cancelled")
         default:
             break
         }
+    }
+
+    private static func friendlyMessage(for error: Error) -> String {
+        if let nwError = error as? NWError,
+           case .posix(let code) = nwError,
+           code == .EPERM {
+            return "Local Network permission is blocked. Enable Sightline in Settings → Privacy & Security → Local Network."
+        }
+        return error.localizedDescription
     }
 
     private func fail(with message: String) {
@@ -178,7 +189,9 @@ public final class NWTCPMessageChannel: MessageChannel, @unchecked Sendable {
                 connection.receive(minimumIncompleteLength: 1, maximumLength: 128 * 1024) { data, _, isComplete, error in
                     if let error {
                         continuation.resume(
-                            throwing: ChannelError.connectionFailed(error.localizedDescription)
+                            throwing: ChannelError.connectionFailed(
+                                Self.friendlyMessage(for: error)
+                            )
                         )
                         return
                     }

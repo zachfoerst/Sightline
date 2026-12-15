@@ -85,6 +85,31 @@ struct SessionView: View {
             if model.isMacLocked || model.pendingUnlockChallenge != nil || model.unlockNeedsCredential {
                 unlockOverlay
             }
+
+            if let notice = sessionNotice,
+               !model.isMacLocked,
+               model.pendingUnlockChallenge == nil,
+               !model.unlockNeedsCredential {
+                VStack {
+                    Spacer()
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(SightlineTheme.warning)
+                        Text(notice)
+                            .font(.system(size: 13, design: .rounded))
+                            .foregroundStyle(SightlineTheme.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        .ultraThinMaterial,
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 84)
+                }
+            }
         }
         .statusBarHidden(!showChrome)
         .persistentSystemOverlays(showChrome ? .automatic : .hidden)
@@ -233,6 +258,16 @@ struct SessionView: View {
             return 16.0 / 10.0
         }
         return CGFloat(display.pointWidth / display.pointHeight)
+    }
+
+    private var sessionNotice: String? {
+        if let error = model.lastError, !error.isEmpty {
+            return error
+        }
+        if case .connected = model.connectionState, model.displays.isEmpty {
+            return "No display available. Grant Screen Recording permission on the Mac, then reconnect."
+        }
+        return nil
     }
 }
 

@@ -60,9 +60,12 @@ public struct DeviceSigningKey: @unchecked Sendable {
         }
 
         if let key = try? SecureEnclave.P256.Signing.PrivateKey(),
-           (try? KeychainStore.save(key.dataRepresentation, service: service, account: hardwareAccount)) != nil {
-            return DeviceSigningKey(secureEnclaveKey: key)
+           (try? KeychainStore.save(key.dataRepresentation, service: service, account: hardwareAccount)) != nil,
+           let stored = try? KeychainStore.load(service: service, account: hardwareAccount),
+           let reloaded = try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: stored) {
+            return DeviceSigningKey(secureEnclaveKey: reloaded)
         }
+        try? KeychainStore.delete(service: service, account: hardwareAccount)
 
         let softwareAccount = "\(account).software"
         if let stored = try? KeychainStore.load(service: service, account: softwareAccount),
@@ -72,6 +75,10 @@ public struct DeviceSigningKey: @unchecked Sendable {
 
         let key = P256.Signing.PrivateKey()
         try KeychainStore.save(key.rawRepresentation, service: service, account: softwareAccount)
+        if let stored = try? KeychainStore.load(service: service, account: softwareAccount),
+           let reloaded = try? P256.Signing.PrivateKey(rawRepresentation: stored) {
+            return DeviceSigningKey(softwareKey: reloaded)
+        }
         return DeviceSigningKey(softwareKey: key)
     }
 

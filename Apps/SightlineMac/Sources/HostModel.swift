@@ -1,5 +1,7 @@
 import AppKit
 import CoreGraphics
+import CoreMedia
+import CoreVideo
 import Foundation
 import Observation
 import SightlineCapture
@@ -120,6 +122,9 @@ final class HostModel {
     @ObservationIgnored private var pendingUnlockExpiry: Date?
     @ObservationIgnored private var currentCaptureDisplayID: UInt32?
     @ObservationIgnored private var networkStarted = false
+    @ObservationIgnored private var inputEventCount = 0
+    @ObservationIgnored private var captureFrameLogged = false
+    @ObservationIgnored private var syntheticTask: Task<Void, Never>?
 
     init() {
         let defaults = UserDefaults.standard
@@ -151,13 +156,30 @@ final class HostModel {
         }
 
         loadPairedClients()
-        isLocked = Self.currentLockState()
+        isLocked = useSyntheticVideo ? false : Self.currentLockState()
         startLockMonitoring()
         generatePairingPayload()
 
+        log("init macID=\(macID.uuidString) relay=\(relayURLString) hardwareKey=\(deviceKey.isHardwareBacked) pairedClients=\(pairedClients.count)")
         Task { [weak self] in
             await self?.refresh()
         }
+    }
+
+    var autoApprovePairing: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("--auto-approve-pairing")
+        #else
+        false
+        #endif
+    }
+
+    var useSyntheticVideo: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("--synthetic-video")
+        #else
+        false
+        #endif
     }
 
     var isStreaming: Bool {
@@ -222,6 +244,26 @@ final class HostModel {
         helperInstalled = HelperInstaller.status == .enabled
         isLocked = Self.currentLockState()
 
+        if useSyntheticVideo {
+            isLocked = false
+            displays = [
+                DisplayDescriptor(
+                    displayID: 1,
+                    name: "Synthetic Display",
+                    pixelWidth: 960,
+                    pixelHeight: 600,
+                    pointWidth: 480,
+                    pointHeight: 300,
+                    refreshRate: 60,
+                    isMain: true
+                ),
+            ]
+            selectedDisplayID = 1
+            await startNetworkingIfNeeded()
+            log("refresh synthetic mode displays=1 listening=\(isAdvertisingLocal)")
+            return
+        }
+
         do {
             let discoveredDisplays = try await ScreenCaptureEngine.displays()
             displays = discoveredDisplays
@@ -234,6 +276,9 @@ final class HostModel {
         }
 
         await startNetworkingIfNeeded()
+        log(
+            "refresh screenRecording=\(screenRecordingGranted) accessibility=\(accessibilityGranted) displays=\(displays.count) listening=\(isAdvertisingLocal)"
+        )
     }
 
     func refreshPermissions() {
@@ -290,7 +335,25 @@ final class HostModel {
             iceServers: iceServers
         )
         pairingPayload = payload
-        pairingPayloadString = try? PairingCodec.encode(payload)
+        let encoded = try? PairingCodec.encode(payload)
+        pairingPayloadString = encoded
+        if let encoded {
+            print("SIGHTLINE_PAIRING_CODE=\(encoded)")
+            if let supportDirectory = FileManager.default.urls(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask
+            ).first?.appendingPathComponent("Sightline", isDirectory: true) {
+                try? FileManager.default.createDirectory(
+                    at: supportDirectory,
+                    withIntermediateDirectories: true
+                )
+                try? encoded.write(
+                    to: supportDirectory.appendingPathComponent("pairing-code.txt"),
+                    atomically: true,
+                    encoding: .utf8
+                )
+            }
+        }
     }
 
     func updateRelayURL(_ value: String) {
@@ -566,6 +629,7 @@ final class HostModel {
     private func acceptConnection(_ channel: MessageChannel) {
         let connection = HostConnection(rawChannel: channel)
         connections[connection.id] = connection
+        log("accepted connection \(connection.id) type=\(type(of: channel))")
         Task { [weak self] in
             await self?.runHandshake(for: connection)
         }
@@ -576,8 +640,10 @@ final class HostModel {
         do {
             let first = try await receiveWireFrame(from: rawChannel)
             guard case .control(.hello(let hello)) = first else {
+                log("handshake \(connection.id) expected hello")
                 throw HostConnectionError.protocolViolation
             }
+            log("handshake \(connection.id) got hello from \(hello.deviceName) id=\(hello.deviceID)")
 
             let macHello = Hello(
                 protocolVersion: .current,
@@ -588,18 +654,22 @@ final class HostModel {
                 ephemeralPublicKey: Data()
             )
             try await sendRawControl(.hello(macHello), over: rawChannel)
+            log("handshake \(connection.id) sent mac hello")
 
             let secondFrame = try await receiveWireFrame(from: rawChannel)
             guard case .control(let second) = secondFrame else {
                 throw HostConnectionError.protocolViolation
             }
+            log("handshake \(connection.id) got second message \(second)")
 
             var pendingClient: PairedClient?
             var initialAuthRequest: AuthRequest?
 
             switch second {
             case .pairingRequest(let request):
+                log("handshake \(connection.id) handling pairing request from \(request.clientName)")
                 let accepted = await handlePairingRequest(request, hello: hello, connection: connection)
+                log("handshake \(connection.id) pairing accepted=\(accepted)")
                 guard accepted else {
                     try? await sendRawControl(
                         .pairingResponse(
@@ -662,6 +732,9 @@ final class HostModel {
             } else {
                 guard let paired = pairedClients.first(where: { $0.id == authRequest.clientID }),
                       paired.publicKey == authRequest.clientPublicKey else {
+                    log(
+                        "auth lookup failed id=\(authRequest.clientID) pairedCount=\(pairedClients.count) pairedIDs=\(pairedClients.map(\.id.uuidString)) requestFp=\(authRequest.clientPublicKey.fingerprint)"
+                    )
                     throw HostConnectionError.unauthorized
                 }
                 client = paired
@@ -672,8 +745,10 @@ final class HostModel {
                 macID: macID,
                 expectedPublicKey: client.publicKey
             ) else {
+                log("handshake \(connection.id) auth request signature invalid")
                 throw HostConnectionError.unauthorized
             }
+            log("handshake \(connection.id) auth request verified for \(client.name)")
 
             let macEphemeral = EphemeralKeyAgreement()
             let macNonce = HandshakeCrypto.randomNonce()
@@ -701,6 +776,7 @@ final class HostModel {
                 macEphemeralPublicKey: macEphemeral.publicKeyData,
                 expectedPublicKey: client.publicKey
             ) else {
+                log("handshake \(connection.id) auth response signature invalid")
                 throw HostConnectionError.unauthorized
             }
 
@@ -734,6 +810,7 @@ final class HostModel {
             }
             updateConnectedClients()
             sendLockStateIfNeeded(to: connection)
+            log("session established client=\(client.name) connection=\(connection.id)")
 
             while true {
                 let frame = try await receiveWireFrame(from: encrypted)
@@ -741,6 +818,7 @@ final class HostModel {
                 await handleControl(message, from: connection)
             }
         } catch {
+            log("handshake/session ended connection=\(connection.id): \(describe(error))")
             await closeConnection(connection)
         }
     }
@@ -750,16 +828,21 @@ final class HostModel {
         hello: Hello,
         connection: HostConnection
     ) async -> Bool {
-        guard let active = pairingPayload else { return false }
+        guard let active = pairingPayload else {
+            log("pair reject: no active pairing payload")
+            return false
+        }
         let payload = request.payload
         guard payload.macID == active.macID,
               payload.nonce == active.nonce,
               payload.publicKey == deviceKey.publicKey,
               !payload.isExpired() else {
+            log("pair reject: payload mismatch/expired activeNonce=\(active.nonce.count) reqNonce=\(payload.nonce.count) expired=\(payload.isExpired())")
             return false
         }
         guard request.clientID == hello.deviceID,
               request.clientPublicKey == hello.publicKey else {
+            log("pair reject: hello mismatch")
             return false
         }
         let signedData = PairingConfirmation.payloadData(
@@ -772,6 +855,7 @@ final class HostModel {
             for: signedData,
             publicKey: request.clientPublicKey
         ) else {
+            log("pair reject: signature invalid")
             return false
         }
         let expectedCode = PairingConfirmation.code(
@@ -780,8 +864,11 @@ final class HostModel {
             clientPublicKey: request.clientPublicKey
         )
         guard request.confirmationCode == expectedCode else {
+            log("pair reject: confirmation code mismatch")
             return false
         }
+
+        log("pair request validated; awaiting user approval")
 
         let accepted = await askUserToApprovePairing(request)
         guard accepted else { return false }
@@ -808,41 +895,71 @@ final class HostModel {
     }
 
     private func askUserToApprovePairing(_ request: PairingRequest) async -> Bool {
-        NSApp.activate(ignoringOtherApps: true)
+        if autoApprovePairing {
+            log("auto-approving pairing for \(request.clientName)")
+            return true
+        }
+        log("showing pairing approval dialog")
+        NSApp.activate()
+        _ = NSRunningApplication.current.activate(options: [.activateAllWindows])
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = "Allow \(request.clientName) to pair?"
         alert.informativeText = "\(request.clientName) (\(request.clientModel)) is requesting access.\n\nConfirmation code: \(request.confirmationCode)\n\nOnly allow this if you just scanned the pairing code."
         alert.addButton(withTitle: "Allow")
         alert.addButton(withTitle: "Deny")
-        return alert.runModal() == .alertFirstButtonReturn
+        alert.window.level = .floating
+        NSApp.requestUserAttention(.criticalRequest)
+        let response = alert.runModal()
+        log("pairing dialog result=\(response.rawValue)")
+        return response == .alertFirstButtonReturn
     }
 
     private func handleControl(_ message: ControlMessage, from connection: HostConnection) async {
         switch message {
         case .requestDisplays:
+            log("control requestDisplays from \(connection.id)")
             if displays.isEmpty {
                 await refresh()
+            }
+            if displays.isEmpty && !screenRecordingGranted && !useSyntheticVideo {
+                sendControl(
+                    .failure(
+                        RemoteFailure(
+                            code: "permission",
+                            message: "Screen Recording permission is required on the Mac to share a display. Grant it in System Settings, then reconnect.",
+                            retryable: true
+                        )
+                    ),
+                    to: connection
+                )
             }
             sendControl(.displays(displays), to: connection)
 
         case .startStream(let request):
+            log("control startStream display=\(request.displayID) fps=\(request.maxFrameRate) audio=\(request.wantsAudio)")
             connection.requestedDisplayID = request.displayID
             updateConnectedClients()
             await startCapture(for: request, connection: connection)
 
         case .streamFeedback(let feedback):
+            log("control streamFeedback bitrate=\(feedback.targetBitrate) rtt=\(feedback.roundTripMilliseconds) fps=\(feedback.receivedFramesPerSecond)")
             guard feedback.displayID == currentCaptureDisplayID else { break }
             encoder?.updateBitrate(feedback.targetBitrate)
             encoder?.updateFrameRate(feedback.targetFrameRate)
             currentBitrateBps = feedback.targetBitrate
 
         case .stopStream:
+            log("control stopStream from \(connection.id)")
             connection.requestedDisplayID = nil
             updateConnectedClients()
             await stopCaptureIfNeeded()
 
         case .input(let event):
+            inputEventCount += 1
+            if inputEventCount <= 3 {
+                log("control input #\(inputEventCount): \(event)")
+            }
             refreshPermissions()
             guard accessibilityGranted else { return }
             try? inputInjector.inject(event)
@@ -878,7 +995,13 @@ final class HostModel {
 
     private func startCapture(for request: StreamRequest, connection: HostConnection?) async {
         refreshPermissions()
+        log("startCapture requested display=\(request.displayID) screenRecording=\(screenRecordingGranted) accessibility=\(accessibilityGranted)")
+        if useSyntheticVideo {
+            await startSyntheticCapture(for: request)
+            return
+        }
         guard screenRecordingGranted else {
+            log("startCapture blocked: no screen recording permission")
             if let connection {
                 sendControl(
                     .failure(
@@ -966,13 +1089,19 @@ final class HostModel {
         frameCount = 0
         lastError = nil
         currentBitrateBps = Self.bitrate(for: descriptor, frameRate: frameRate)
+        captureFrameLogged = false
         streamingState = .streaming(displayID: descriptor.displayID, frames: 0)
+        log("startCapture starting display=\(descriptor.displayID) pixels=\(descriptor.pixelWidth)x\(descriptor.pixelHeight) fps=\(frameRate) bitrate=\(Self.bitrate(for: descriptor, frameRate: frameRate))")
 
         frameTask = Task { [weak self] in
             for await event in captureEngine.events {
                 guard let self else { return }
                 switch event {
                 case .video(let captured):
+                    if !self.captureFrameLogged {
+                        self.captureFrameLogged = true
+                        self.log("capture first video frame pts=\(captured.presentationTime)")
+                    }
                     try? videoEncoder.encode(captured.sampleBuffer)
                     self.frameCount += 1
                     if self.frameCount % 15 == 0 {
@@ -1009,7 +1138,9 @@ final class HostModel {
 
         do {
             try await captureEngine.start()
+            log("startCapture engine started display=\(descriptor.displayID)")
         } catch {
+            log("startCapture engine failed: \(describe(error))")
             lastError = error.localizedDescription
             streamingState = .failed(error.localizedDescription)
             if let connection {
@@ -1031,6 +1162,8 @@ final class HostModel {
     private func stopCapture() async {
         frameTask?.cancel()
         frameTask = nil
+        syntheticTask?.cancel()
+        syntheticTask = nil
         encoder?.invalidate()
         encoder = nil
         audioEncoder = nil
@@ -1046,6 +1179,146 @@ final class HostModel {
         streamingState = .idle
     }
 
+    private func startSyntheticCapture(for request: StreamRequest) async {
+        await stopCapture()
+        let width = 960
+        let height = 600
+        let videoEncoder: HEVCEncoder
+        do {
+            videoEncoder = try HEVCEncoder(
+                configuration: .init(
+                    width: width,
+                    height: height,
+                    frameRate: 30,
+                    averageBitRate: 6_000_000,
+                    maxKeyFrameInterval: 60
+                ),
+                displayID: 1
+            )
+        } catch {
+            log("synthetic capture encoder failed: \(describe(error))")
+            lastError = error.localizedDescription
+            streamingState = .failed(error.localizedDescription)
+            return
+        }
+
+        let hub = broadcastHub
+        videoEncoder.onFrame = { frame in
+            hub.broadcast(.video(frame))
+        }
+
+        engine = nil
+        encoder = videoEncoder
+        audioEncoder = nil
+        currentCaptureDisplayID = 1
+        frameCount = 0
+        currentBitrateBps = 6_000_000
+        streamingState = .streaming(displayID: 1, frames: 0)
+        log("synthetic capture started 960x600@30")
+
+        syntheticTask = Task { [weak self] in
+            var frameIndex = 0
+            while !Task.isCancelled {
+                guard let self else { return }
+                if let sample = Self.makeSyntheticVideoSample(
+                    width: width,
+                    height: height,
+                    frameIndex: frameIndex
+                ) {
+                    try? videoEncoder.encode(sample)
+                }
+                if frameIndex % 2 == 0, let audio = Self.makeSyntheticAudioFrame(frameIndex: frameIndex) {
+                    hub.broadcast(.audio(audio))
+                }
+                frameIndex += 1
+                self.frameCount = UInt64(frameIndex)
+                if frameIndex % 15 == 0 {
+                    self.streamingState = .streaming(displayID: 1, frames: UInt64(frameIndex))
+                }
+                try? await Task.sleep(nanoseconds: 33_000_000)
+            }
+        }
+    }
+
+    private static func makeSyntheticVideoSample(
+        width: Int,
+        height: Int,
+        frameIndex: Int
+    ) -> CMSampleBuffer? {
+        var pixelBuffer: CVPixelBuffer?
+        let attributes: [String: Any] = [
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+        ]
+        guard CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            attributes as CFDictionary,
+            &pixelBuffer
+        ) == kCVReturnSuccess,
+        let pixelBuffer else {
+            return nil
+        }
+
+        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
+        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        memset(base, 0x30, height * bytesPerRow)
+        let pointer = base.assumingMemoryBound(to: UInt8.self)
+        let barWidth = 120
+        let barHeight = 120
+        let x0 = (frameIndex * 12) % max(1, width - barWidth)
+        let y0 = height / 2 - barHeight / 2
+        for y in y0..<(y0 + barHeight) {
+            let row = pointer.advanced(by: y * bytesPerRow + x0 * 4)
+            memset(row, 0xF0, barWidth * 4)
+        }
+
+        var format: CMVideoFormatDescription?
+        let formatStatus = CMVideoFormatDescriptionCreateForImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: pixelBuffer,
+            formatDescriptionOut: &format
+        )
+        guard formatStatus == noErr, let format else { return nil }
+
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: 30),
+            presentationTimeStamp: CMTime(value: CMTimeValue(frameIndex), timescale: 30),
+            decodeTimeStamp: .invalid
+        )
+        var sampleBuffer: CMSampleBuffer?
+        let status = CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: pixelBuffer,
+            formatDescription: format,
+            sampleTiming: &timing,
+            sampleBufferOut: &sampleBuffer
+        )
+        return status == noErr ? sampleBuffer : nil
+    }
+
+    private static func makeSyntheticAudioFrame(frameIndex: Int) -> CapturedAudioFrame? {
+        let sampleRate = 48_000.0
+        let framesPerChunk = 1_600
+        var samples = [Int16](repeating: 0, count: framesPerChunk * 2)
+        let baseTime = Double(frameIndex) * Double(framesPerChunk) / sampleRate
+        for index in 0..<framesPerChunk {
+            let time = baseTime + Double(index) / sampleRate
+            let value = Int16(sin(2.0 * Double.pi * 440.0 * time) * 3000.0)
+            samples[index * 2] = value
+            samples[index * 2 + 1] = value
+        }
+        let data = samples.withUnsafeBytes { Data($0) }
+        return CapturedAudioFrame(
+            displayID: 1,
+            presentationTime: Double(frameIndex) / 30.0,
+            payload: data
+        )
+    }
+
     private func stopCaptureIfNeeded() async {
         let anyStreaming = connections.values.contains { $0.requestedDisplayID != nil && $0.isAuthenticated }
         if !anyStreaming {
@@ -1054,6 +1327,7 @@ final class HostModel {
     }
 
     private func closeConnection(_ connection: HostConnection) async {
+        log("closing connection \(connection.id)")
         guard connections.removeValue(forKey: connection.id) != nil else { return }
         broadcastHub.remove(connection.id)
         connection.sender?.finish()
@@ -1128,6 +1402,10 @@ final class HostModel {
     }
 
     private func handleLockStateChange(locked: Bool) {
+        if useSyntheticVideo {
+            isLocked = false
+            return
+        }
         isLocked = locked
         if locked {
             sendUnlockChallenges()
@@ -1301,6 +1579,25 @@ final class HostModel {
     private static func bitrate(for descriptor: DisplayDescriptor, frameRate: Double) -> Int {
         let pixelsPerSecond = Double(descriptor.pixelWidth * descriptor.pixelHeight) * frameRate
         return Int(min(40_000_000, max(4_000_000, pixelsPerSecond * 0.07)))
+    }
+
+    private func log(_ message: String) {
+        let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
+        guard let directory = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask
+        ).first?.appendingPathComponent("Sightline", isDirectory: true) else {
+            return
+        }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fileURL = directory.appendingPathComponent("host.log")
+        let existing = (try? Data(contentsOf: fileURL)) ?? Data()
+        try? (existing + Data(line.utf8)).write(to: fileURL)
+    }
+
+    private func describe(_ error: Error) -> String {
+        let nsError = error as NSError
+        return "\(String(reflecting: error)) [domain=\(nsError.domain) code=\(nsError.code)] \(nsError.localizedDescription)"
     }
 
     private static func nowMicros() -> UInt64 {

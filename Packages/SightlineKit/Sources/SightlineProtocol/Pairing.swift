@@ -144,10 +144,11 @@ public enum PairingCodec {
     }
 
     public static func decode(_ string: String) throws -> PairingPayload {
-        guard string.hasPrefix(prefix) else {
+        let normalized = string.filter { !$0.isWhitespace }
+        guard normalized.hasPrefix(prefix) else {
             throw PairingCodecError.invalidPrefix
         }
-        let encoded = String(string.dropFirst(prefix.count))
+        let encoded = String(normalized.dropFirst(prefix.count))
         guard let data = base64URLDecode(encoded) else {
             throw PairingCodecError.invalidBase64
         }
@@ -175,7 +176,16 @@ public enum PairingCodec {
     }
 }
 
-public enum PairingCodecError: Error, Equatable {
+public enum PairingCodecError: Error, LocalizedError, Equatable {
     case invalidPrefix
     case invalidBase64
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidPrefix:
+            return "That doesn't look like a Sightline pairing code."
+        case .invalidBase64:
+            return "The pairing code is incomplete or corrupted. Copy the whole code and try again."
+        }
+    }
 }

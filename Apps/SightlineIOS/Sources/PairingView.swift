@@ -20,6 +20,10 @@ struct PairingView: View {
                         .font(.system(size: 14, design: .rounded))
                         .foregroundStyle(SightlineTheme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    Text("If pairing fails with a Network error 1, enable Settings → Privacy & Security → Local Network → Sightline.")
+                        .font(.system(size: 12, design: .rounded))
+                        .foregroundStyle(SightlineTheme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Button {

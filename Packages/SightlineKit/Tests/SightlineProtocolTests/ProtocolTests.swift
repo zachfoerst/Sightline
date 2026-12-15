@@ -36,6 +36,11 @@ final class ProtocolTests: XCTestCase {
 
         let decoded = try PairingCodec.decode(encoded)
         XCTAssertEqual(decoded, payload)
+
+        let wrapped = encoded.enumerated().map { index, character in
+            index > 0 && index % 48 == 0 ? "\n\(character)" : String(character)
+        }.joined()
+        XCTAssertEqual(try PairingCodec.decode(wrapped), payload)
     }
 
     func testPairingCodecRejectsBadInput() {

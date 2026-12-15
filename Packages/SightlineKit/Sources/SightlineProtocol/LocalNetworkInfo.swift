@@ -37,7 +37,10 @@ public enum LocalNetworkInfo {
                 NI_NUMERICHOST
             )
             if status == 0 {
-                let ip = String(cString: hostname)
+                let ip = String(
+                    decoding: hostname.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) },
+                    as: UTF8.self
+                )
                 if !ip.isEmpty {
                     entries.append((name: name, ip: ip))
                 }

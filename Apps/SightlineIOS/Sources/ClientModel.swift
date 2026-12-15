@@ -59,6 +59,7 @@ final class ClientModel {
     var unlockResultMessage: String?
     var unlockNeedsCredential = false
     var isUnlocking = false
+    var autoOpenSession = false
     var relayURLString: String
 
     let videoController = VideoSurfaceController()
@@ -81,6 +82,9 @@ final class ClientModel {
     @ObservationIgnored private var lastRoundTripMilliseconds: Int?
     @ObservationIgnored private var framesSinceFeedback = 0
     @ObservationIgnored private var lastFeedbackAt = Date()
+    @ObservationIgnored private var videoFramesReceived = 0
+    @ObservationIgnored private var audioFramesReceived = 0
+    @ObservationIgnored private var streamRequested = false
 
     init() {
         let defaults = UserDefaults.standard
@@ -102,6 +106,37 @@ final class ClientModel {
 
         relayURLString = defaults.string(forKey: "sightline.client.relayURL") ?? ""
         loadPairings()
+        log("client init paired=\(pairedMacs.count)")
+
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        log("client init args=\(arguments) paired=\(pairedMacs.count)")
+        if arguments.contains("--autoauth") {
+            isAuthenticated = true
+        }
+        if let flagIndex = arguments.firstIndex(of: "--autopair"),
+           flagIndex + 1 < arguments.count {
+            let code = arguments[flagIndex + 1]
+            let autoConnect = arguments.contains("--autoconnect")
+            let autoSession = arguments.contains("--autosession")
+            Task { [weak self] in
+                guard let self else { return }
+                let paired = await self.pair(from: code)
+                self.log("autopair result=\(paired)")
+                if paired, autoSession {
+                    self.autoOpenSession = true
+                }
+                if paired, autoConnect {
+                    let mac = self.selectedMac ?? self.pairedMacs.last
+                    if let mac {
+                        self.log("autoconnect to \(mac.name)")
+                        try? await Task.sleep(nanoseconds: 400_000_000)
+                        await self.connect(to: mac)
+                    }
+                }
+            }
+        }
+        #endif
     }
 
     func loadPairings() {
@@ -164,8 +199,10 @@ final class ClientModel {
     func pair(from text: String) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         var openedChannel: MessageChannel?
+        log("pair start codeLength=\(trimmed.count)")
         do {
             let payload = try PairingCodec.decode(trimmed)
+            log("pair payload macName=\(payload.macName) addresses=\(payload.addresses) port=\(payload.port) relay=\(payload.relayURL ?? "nil")")
             guard !payload.isExpired() else {
                 lastError = "That pairing code has expired."
                 return false
@@ -181,7 +218,7 @@ final class ClientModel {
                 port: payload.port,
                 relayURL: payload.relayURL,
                 iceServers: payload.iceServers,
-                discoveredName: nil
+                discoveredName: payload.macName
             )
             openedChannel = channel
 
@@ -194,6 +231,7 @@ final class ClientModel {
                 expectedMacID: payload.macID,
                 expectedMacPublicKey: payload.publicKey
             )
+            log("pair hello exchanged with Mac")
 
             let signedData = PairingConfirmation.payloadData(
                 payloadNonce: payload.nonce,
@@ -225,6 +263,7 @@ final class ClientModel {
                     response.rejectionReason ?? "Pairing was declined on the Mac"
                 )
             }
+            log("pair request accepted by Mac")
 
             let mac = PairedMac(
                 id: payload.macID,
@@ -252,12 +291,14 @@ final class ClientModel {
                 clientNonce: clientNonce
             )
             openedChannel = nil
+            log("pair complete mac=\(mac.name)")
             await closeSession()
             return true
         } catch {
             if let openedChannel, activeChannel == nil {
                 await openedChannel.close()
             }
+            log("pair failed: \(describe(error))")
             lastError = error.localizedDescription
             connectionState = .failed(error.localizedDescription)
             return false
@@ -269,6 +310,10 @@ final class ClientModel {
         connectionState = .connecting
         lastError = nil
         selectedMac = mac
+        videoFramesReceived = 0
+        audioFramesReceived = 0
+        streamRequested = false
+        log("connect start mac=\(mac.name) addresses=\(mac.addresses) relay=\(mac.relayURL ?? relayURLString)")
         var openedChannel: MessageChannel?
 
         do {
@@ -291,6 +336,7 @@ final class ClientModel {
                 expectedMacID: mac.id,
                 expectedMacPublicKey: mac.publicKey
             )
+            log("connect hello exchanged")
             try await completeAuth(
                 channel: channel,
                 mac: mac,
@@ -298,10 +344,12 @@ final class ClientModel {
                 clientNonce: clientNonce
             )
             openedChannel = nil
+            log("connect complete")
         } catch {
             if let openedChannel, activeChannel == nil {
                 await openedChannel.close()
             }
+            log("connect failed: \(describe(error))")
             connectionState = .failed(error.localizedDescription)
             lastError = error.localizedDescription
             await closeSession(keepFailureState: true)
@@ -485,22 +533,33 @@ final class ClientModel {
         if let discoveredName,
            let discovered = discoveredMacs.first(where: { $0.name == discoveredName }) {
             do {
-                return try await connectTCP(endpoint: discovered.endpoint, timeout: 5)
+                log("openChannel trying bonjour endpoint for \(discoveredName)")
+                let channel = try await connectTCP(endpoint: discovered.endpoint, timeout: 5)
+                log("openChannel connected via bonjour endpoint")
+                return channel
             } catch {
+                log("openChannel bonjour failed: \(describe(error))")
                 lastFailure = error
             }
+        } else {
+            log("openChannel no discovered Mac for name=\(discoveredName ?? "nil") discovered=\(discoveredMacs.map(\.name))")
         }
 
         for address in addresses {
             do {
-                return try await connectTCP(host: address, port: port, timeout: 4)
+                log("openChannel trying \(address):\(port)")
+                let channel = try await connectTCP(host: address, port: port, timeout: 4)
+                log("openChannel connected to \(address):\(port)")
+                return channel
             } catch {
+                log("openChannel \(address):\(port) failed: \(describe(error))")
                 lastFailure = error
             }
         }
 
         let relayString = (relayURL ?? relayURLString)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        log("openChannel relay=\(relayString.isEmpty ? "nil" : relayString)")
         if !relayString.isEmpty, let base = URL(string: relayString) {
             if let signalURL = RelayEndpoint.signalURL(
                 base: base,
@@ -670,6 +729,7 @@ final class ClientModel {
         } catch {
             lastError = error.localizedDescription
         }
+        log("session established; requesting displays")
         sendControl(.requestDisplays)
     }
 
@@ -689,14 +749,23 @@ final class ClientModel {
                             self.videoController.enqueue(video)
                         }
                         self.framesSinceFeedback += 1
+                        self.videoFramesReceived += 1
+                        if self.videoFramesReceived == 1 || self.videoFramesReceived % 120 == 0 {
+                            self.log("video frames received=\(self.videoFramesReceived) keyframe=\(video.isKeyframe) bytes=\(video.payload.count)")
+                        }
                     case .audio(let audio):
                         self.audioController.enqueue(audio)
+                        self.audioFramesReceived += 1
+                        if self.audioFramesReceived == 1 || self.audioFramesReceived % 200 == 0 {
+                            self.log("audio frames received=\(self.audioFramesReceived) bytes=\(audio.payload.count)")
+                        }
                     case .control(let message):
                         self.handleControl(message)
                     }
                 } catch {
                     guard let self else { return }
                     if !Task.isCancelled {
+                        self.log("reader ended: \(self.describe(error))")
                         self.connectionState = .failed(error.localizedDescription)
                         self.lastError = error.localizedDescription
                         await self.closeSession(keepFailureState: true)
@@ -766,11 +835,14 @@ final class ClientModel {
         case .displays(let list):
             displays = list
             let chosen = list.first(where: { $0.displayID == activeDisplayID }) ?? list.first
+            log("control displays count=\(list.count) chosen=\(chosen?.displayID ?? 0)")
             if let chosen {
                 activeDisplayID = chosen.displayID
                 targetBitrate = Self.maxBitrate(for: chosen)
                 framesSinceFeedback = 0
                 lastFeedbackAt = Date()
+                streamRequested = true
+                log("sending startStream for display=\(chosen.displayID)")
                 sendControl(
                     .startStream(
                         StreamRequest(
@@ -817,6 +889,7 @@ final class ClientModel {
             connectionState = .connected(latencyMilliseconds: milliseconds)
 
         case .failure(let failure):
+            log("control failure code=\(failure.code) message=\(failure.message)")
             lastError = failure.message
 
         default:
@@ -843,6 +916,7 @@ final class ClientModel {
     }
 
     private func closeSession(keepFailureState: Bool = false) async {
+        log("closeSession keepFailureState=\(keepFailureState)")
         readerTask?.cancel()
         readerTask = nil
         pingTask?.cancel()
@@ -865,6 +939,25 @@ final class ClientModel {
             isMacLocked = false
             unlockResultMessage = nil
         }
+    }
+
+    private func log(_ message: String) {
+        let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
+        guard let documents = FileManager.default.urls(
+            for: .documentDirectory,
+            in: .userDomainMask
+        ).first else {
+            return
+        }
+        try? FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        let fileURL = documents.appendingPathComponent("sightline.log")
+        let existing = (try? Data(contentsOf: fileURL)) ?? Data()
+        try? (existing + Data(line.utf8)).write(to: fileURL)
+    }
+
+    private func describe(_ error: Error) -> String {
+        let nsError = error as NSError
+        return "\(String(reflecting: error)) [domain=\(nsError.domain) code=\(nsError.code)] \(nsError.localizedDescription)"
     }
 
     private static func deviceName() -> String {

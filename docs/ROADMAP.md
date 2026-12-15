@@ -15,6 +15,7 @@ Implemented and verified by build/tests:
 - **iPad:** multi-window sessions, Stage Manager sizing, ProMotion.
 - **Diagnostics:** permissions, listener, displays, helper XPC, lock state, relay health, wake.
 - **Tests:** 25 passing (protocol, crypto, TCP, full session, HEVC encode/decode, live bitrate, audio PCM16, WebRTC loopback).
+- **End-to-end verification:** pairing → reconnect → display list → synthetic video/audio stream → adaptive feedback → Metal render verified on the iPhone Duo simulator; pairing + live session verified on a physical iPhone. Fixes found by the harness: whitespace-wrapped pairing codes, legacy/data-protection Keychain load mismatch, Secure Enclave/software key persistence, simulator keychain fallback, hidden pairing approval dialog, dashboard launch behavior, explicit permission error surface on the client.
 
 Remaining:
 

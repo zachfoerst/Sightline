@@ -120,6 +120,7 @@ swift test --package-path Packages/SightlineKit
 ## Docs
 
 - `docs/ARCHITECTURE.md`
+- `docs/TESTING.md`
 - `docs/ROADMAP.md`
 - `docs/UNLOCK.md`
 - `docs/WAKE.md`

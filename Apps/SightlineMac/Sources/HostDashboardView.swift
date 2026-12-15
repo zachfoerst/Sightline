@@ -401,11 +401,20 @@ struct HostDashboardView: View {
                             .font(.system(size: 11, design: .rounded))
                             .foregroundStyle(SightlineTheme.textTertiary)
 
-                        Button("Generate New Code") {
-                            model.generatePairingPayload()
+                        HStack(spacing: 8) {
+                            Button("Generate New Code") {
+                                model.generatePairingPayload()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button("Copy Pairing Code") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(payloadString, forType: .string)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                     }
 
                     Spacer()

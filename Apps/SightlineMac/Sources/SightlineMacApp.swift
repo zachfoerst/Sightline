@@ -17,6 +17,7 @@ struct SightlineMacApp: App {
         }
         .defaultSize(width: 1040, height: 680)
         .windowResizability(.contentMinSize)
+        .defaultLaunchBehavior(.presented)
 
         Settings {
             HostSettingsView(model: model)
