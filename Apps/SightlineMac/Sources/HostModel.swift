@@ -282,8 +282,13 @@ final class HostModel {
     }
 
     func refreshPermissions() {
+        let previouslyGranted = screenRecordingGranted
         screenRecordingGranted = CapturePermission.isScreenRecordingGranted
         accessibilityGranted = InputPermission.isAccessibilityGranted
+        if !previouslyGranted && screenRecordingGranted {
+            log("screen recording permission became available; refreshing displays")
+            Task { await refresh() }
+        }
     }
 
     func requestScreenRecording() {

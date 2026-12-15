@@ -176,6 +176,12 @@ struct SessionView: View {
                         )
                         .multilineTextAlignment(.center)
                 }
+
+                Text("You can also unlock the Mac locally. Remote unlock requires the Sightline Helper, Accessibility permission, and your Mac password saved behind Face ID.")
+                    .font(.system(size: 11, design: .rounded))
+                    .foregroundStyle(SightlineTheme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(24)
             .background(

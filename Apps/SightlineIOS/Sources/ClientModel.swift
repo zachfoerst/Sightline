@@ -863,6 +863,8 @@ final class ClientModel {
             if !state.locked {
                 pendingUnlockChallenge = nil
                 unlockResultMessage = nil
+                log("Mac unlocked; re-requesting displays")
+                sendControl(.requestDisplays)
             }
 
         case .unlockChallenge(let challenge):
