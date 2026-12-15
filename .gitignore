@@ -1,0 +1,26 @@
+.DS_Store
+# XcodeGen output
+*.xcodeproj
+*.xcworkspace
+# Xcode
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+# Swift Package Manager
+.build/
+.swiftpm/
+Packages/SightlineKit/.build/
+# Relay / Sentry
+Relay/signaling/bin/
+Relay/signaling/sightline-signaling
+Sentry/sentry
+.env
+# Secrets / local config
+*.local.xcconfig
+# Auth plugin build output
+Helper/SightlineAuthPlugin/*.bundle
